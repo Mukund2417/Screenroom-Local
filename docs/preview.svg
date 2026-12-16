@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="552" viewBox="0 0 1040 552" role="img" aria-labelledby="title desc">
+  <title id="title">Screenroom Local interface illustration</title>
+  <desc id="desc">A dark movie library interface with an illustrated mountain landscape and lavender accents.</desc>
+  <defs>
+    <linearGradient id="back" x2="1" y2="1">
+      <stop stop-color="#241e39"/><stop offset=".55" stop-color="#171727"/><stop offset="1" stop-color="#101116"/>
+    </linearGradient>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#332b58"/><stop offset=".52" stop-color="#886caa"/><stop offset="1" stop-color="#e2a3a3"/>
+    </linearGradient>
+    <linearGradient id="shade" x2="1" y2="0">
+      <stop stop-color="#11121c"/><stop offset=".38" stop-color="#11121c" stop-opacity=".86"/>
+      <stop offset=".7" stop-color="#11121c" stop-opacity=".15"/><stop offset="1" stop-color="#11121c" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="mountain" x2="0" y2="1">
+      <stop stop-color="#59517f"/><stop offset="1" stop-color="#262441"/>
+    </linearGradient>
+    <clipPath id="hero"><rect x="30" y="139" width="980" height="204" rx="15"/></clipPath>
+    <clipPath id="a"><rect x="30" y="395" width="311" height="110" rx="11"/></clipPath>
+    <clipPath id="b"><rect x="365" y="395" width="311" height="110" rx="11"/></clipPath>
+    <clipPath id="c"><rect x="700" y="395" width="310" height="110" rx="11"/></clipPath>
+  </defs>
+  <rect width="1040" height="552" rx="20" fill="url(#back)"/>
+  <path d="M0 60H1040" stroke="#373342"/>
+  <g font-family="Segoe UI,Arial,sans-serif">
+    <rect x="30" y="14" width="34" height="34" rx="10" fill="#ad9aff"/>
+    <g stroke="#201831" stroke-width="1.7" fill="none" stroke-linecap="round">
+      <rect x="38" y="22" width="18" height="17" rx="3"/>
+      <path d="M42 22v17m10-17v17m-14-11h4m-4 5h4m10-5h4m-4 5h4"/>
+    </g>
+    <text x="75" y="37" fill="#f3f0fb" font-size="21" font-weight="700">Screenroom</text>
+    <circle cx="915" cy="31" r="4" fill="#8cddb1"/>
+    <text x="926" y="36" fill="#b5b3c2" font-size="13">Local server</text>
+    <text x="30" y="85" fill="#b5a5ff" font-size="10" font-weight="700" letter-spacing="2">YOUR COLLECTION</text>
+    <text x="30" y="116" fill="#f5f3fb" font-size="30" font-weight="700" letter-spacing="-1">Movie library</text>
+    <rect x="764" y="78" width="246" height="39" rx="11" fill="#22222e" stroke="#393747"/>
+    <g stroke="#a6a3b4" stroke-width="1.7" fill="none" stroke-linecap="round">
+      <circle cx="783" cy="96" r="6"/><path d="m788 101 4 4"/>
+    </g>
+    <text x="803" y="103" fill="#aaa8b8" font-size="14">Search movies</text>
+    <g clip-path="url(#hero)">
+      <rect x="30" y="139" width="980" height="204" fill="url(#sky)"/>
+      <circle cx="826" cy="182" r="31" fill="#f4c2bc" opacity=".9"/>
+      <path d="M30 313 160 242 235 279 342 213 408 253 525 216 616 255 711 194 786 248 865 212 950 255 1040 220V350H30Z" fill="#74628d"/>
+      <path d="m235 334 143-58 82 28 92-57 65 29 101-87 31 30 33 21 35 50 67-53 66 57 80-31v90H235Z" fill="url(#mountain)"/>
+      <path d="m718 189-37 48 37-19 31 18Z" fill="#bdaac8" opacity=".8"/>
+      <path d="m30 323 149-28 113 27 103-20 96 21 104-24 79 24 78-22 89 20 85-30 84 24v38H30Z" fill="#222039"/>
+      <path d="m30 335 155-19 108 21 139-16 119 22 145-14 134 9 100-14 80 16v20H30Z" fill="#191a2e"/>
+      <rect x="30" y="139" width="980" height="204" fill="url(#shade)"/>
+    </g>
+    <text x="56" y="180" fill="#b5a5ff" font-size="10" font-weight="700" letter-spacing="2">FROM YOUR LIBRARY</text>
+    <text x="56" y="224" fill="#fff" font-size="40" font-weight="700" letter-spacing="-2">North of Dawn</text>
+    <text x="57" y="247" fill="#cac6d5" font-size="14">2026  ·  MP4  ·  2.4 GB</text>
+    <rect x="56" y="267" width="126" height="42" rx="11" fill="#b5a5ff"/>
+    <path d="m73 279 13 9-13 9Z" fill="#211832"/>
+    <text x="95" y="293" fill="#211832" font-size="14" font-weight="700">Play movie</text>
+    <text x="30" y="378" fill="#f5f3fb" font-size="21" font-weight="700">All movies</text>
+    <text x="947" y="377" fill="#a1a2b2" font-size="13">3 movies</text>
+    <g clip-path="url(#a)">
+      <rect x="30" y="395" width="311" height="110" fill="#53436e"/>
+      <circle cx="233" cy="414" r="22" fill="#dca6b6"/>
+      <path d="m30 480 76-55 54 42 46-35 58 46 77-38v70H30Z" fill="#302846"/>
+    </g>
+    <g clip-path="url(#b)">
+      <rect x="365" y="395" width="311" height="110" fill="#30465a"/>
+      <circle cx="563" cy="417" r="23" fill="#90abb8"/>
+      <path d="m365 483 62-37 47 22 59-36 53 31 46-22 44 26v43H365Z" fill="#26354a"/>
+    </g>
+    <g clip-path="url(#c)">
+      <rect x="700" y="395" width="310" height="110" fill="#684554"/>
+      <circle cx="900" cy="420" r="24" fill="#e6ab92"/>
+      <path d="m700 475 62-35 63 27 53-30 59 28 73-39v84H700Z" fill="#403047"/>
+    </g>
+    <g fill="#f3f0fb" font-size="16" font-weight="650">
+      <text x="30" y="530">North of Dawn</text>
+      <text x="365" y="530">The Quiet Sea</text>
+      <text x="700" y="530">Ember Valley</text>
+    </g>
+  </g>
+</svg>

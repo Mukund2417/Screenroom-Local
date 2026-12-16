@@ -1,0 +1,35 @@
+# Default deny. Only project source and documentation belong in the repository.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/LICENSE
+!/CHANGELOG.md
+!/server.py
+!/requirements.txt
+!/start_server.bat
+!/stop_server.bat
+!/tests/
+!/docs/
+
+/tests/*
+!/tests/fixtures.py
+!/tests/test_server.py
+!/tests/test_ui.mjs
+!/tests/ui_fixture.py
+
+/docs/*
+!/docs/preview.svg
+
+# Never publish media, runtime data, environments, or credentials.
+*.[mM][pP]4
+*.[mM][kK][vV]
+*.[wW][eE][bB][mM]
+.streamer/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.env
+.env.*
+*.log
