@@ -6,7 +6,7 @@
 
 **Your movie library, streamed over your own Wi-Fi.**
 
-An offline-first, self-hosted movie player built with Python and Flask.
+An offline-first movie streaming server with a premium dark interface, touch controls, and local Wi-Fi playback. Built with Python and Flask.
 
 **v1.0.0** · MIT License · Python 3.13 · Windows, macOS, Linux
 
