@@ -70,6 +70,7 @@ try{
   await evaluate("document.querySelector('#search').value='';document.querySelector('#search').dispatchEvent(new Event('input'))");
   await click('#feature-play');
   await until(()=>evaluate("!document.querySelector('#video').paused && document.querySelector('#video').currentTime>0.5"),'direct playback');
+  assert(await evaluate("getComputedStyle(document.querySelector('#tap-layer')).webkitTapHighlightColor==='rgba(0, 0, 0, 0)'"),'Player tap highlight is visible');
   await evaluate("document.querySelector('#video').currentTime=25");
   await until(()=>evaluate("Math.abs(document.querySelector('#video').currentTime-25)<2"),'initial seek');
   await evaluate("document.querySelector('#settings').click();document.querySelector('#skip').value='15';document.querySelector('#skip').dispatchEvent(new Event('change'));document.querySelector('#close-settings').click()");
