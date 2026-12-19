@@ -11,12 +11,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from server import find_ffmpeg
-from fixtures import make_movies
+from fixtures import make_movies, make_photos
 
 with tempfile.TemporaryDirectory(prefix="screenroom-ui-") as folder:
     base = Path(folder)
     movies = base / "movies"
     make_movies(movies, find_ffmpeg(), duration=65)
+    make_photos(movies)
     env = {**os.environ, "MOVIE_ROOT": str(movies), "STREAMER_DATA": str(base / "data"),
            "UI_TEST_URL": "http://127.0.0.1:16789", "PYTHONDONTWRITEBYTECODE": "1"}
     server = subprocess.Popen([sys.executable, str(ROOT / "server.py"), "--host", "127.0.0.1",

@@ -1,5 +1,7 @@
 from pathlib import Path
 import subprocess
+import struct
+import zlib
 
 
 def make_movies(root: Path, ffmpeg: str, duration: int = 12) -> None:
@@ -23,3 +25,19 @@ def make_movies(root: Path, ffmpeg: str, duration: int = 12) -> None:
     run(["-i", str(mp4), "-t", "4", "-c:v", "libvpx", "-deadline", "realtime",
          "-cpu-used", "8", "-b:v", "250k", "-c:a", "libopus", str(root / "Gamma Film.webm")])
     (root / "ignored.txt").write_text("Not a movie", encoding="utf-8")
+
+
+def make_photos(root: Path) -> None:
+    """Write small synthetic PNGs without additional dependencies."""
+    album = root / "album"
+    album.mkdir(parents=True, exist_ok=True)
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    for name, color in (("Amber Photo", (220, 150, 70)), ("Blue Photo", (65, 120, 220))):
+        width, height = 64, 48
+        pixels = b"".join(b"\0" + bytes(color) * width for _ in range(height))
+        png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+               + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
+        (album / (name + ".png")).write_bytes(png)

@@ -68,6 +68,17 @@ try{
   await evaluate("document.querySelector('#search').value='Beta';document.querySelector('#search').dispatchEvent(new Event('input'))");
   assert(await evaluate("document.querySelectorAll('.movie-card').length===1 && document.querySelector('.card-title').textContent==='Beta Film'"),'Search failed');
   await evaluate("document.querySelector('#search').value='';document.querySelector('#search').dispatchEvent(new Event('input'))");
+  await click('#photos-tab');
+  await until(()=>evaluate("document.querySelectorAll('.photo-card').length===2"),'photo gallery');
+  await evaluate("document.querySelector('#search').value='Blue';document.querySelector('#search').dispatchEvent(new Event('input'))");
+  assert(await evaluate("document.querySelectorAll('.photo-card').length===1"),'Photo search failed');
+  await evaluate("document.querySelector('#search').value='';document.querySelector('#search').dispatchEvent(new Event('input'));document.querySelector('.photo-card').click()");
+  await until(()=>evaluate("document.querySelector('#photo-viewer').open && document.querySelector('#photo-image').naturalWidth>0"),'photo viewer');
+  assert(await evaluate("document.querySelector('#photo-title').textContent==='Amber Photo'"),'Wrong first photo');
+  await evaluate("document.querySelector('#next-photo').click()");
+  await until(()=>evaluate("document.querySelector('#photo-title').textContent==='Blue Photo' && document.querySelector('#photo-image').naturalWidth>0"),'next photo');
+  await evaluate("document.querySelector('#previous-photo').click();document.querySelector('#close-photo').click()");
+  await click('#movies-tab');
   await click('#feature-play');
   await until(()=>evaluate("!document.querySelector('#video').paused && document.querySelector('#video').currentTime>0.5"),'direct playback');
   assert(await evaluate("getComputedStyle(document.querySelector('#tap-layer')).webkitTapHighlightColor==='rgba(0, 0, 0, 0)'"),'Player tap highlight is visible');

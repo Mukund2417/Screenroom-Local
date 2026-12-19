@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from server import create_app, find_ffmpeg  # noqa: E402
-from fixtures import make_movies  # noqa: E402
+from fixtures import make_movies, make_photos  # noqa: E402
 
 
 class ServerTests(unittest.TestCase):
@@ -23,6 +23,7 @@ class ServerTests(unittest.TestCase):
             cls.temp.cleanup()
             raise unittest.SkipTest("FFmpeg is required for synthetic media tests")
         make_movies(cls.root, cls.ffmpeg)
+        make_photos(cls.root)
         cls.original = cls.root / "Alpha Film.2024.mp4"
         cls.original_hash = hashlib.sha256(cls.original.read_bytes()).hexdigest()
         cls.app = create_app(cls.root, cls.base / "cache", cls.ffmpeg)
@@ -67,6 +68,25 @@ class ServerTests(unittest.TestCase):
         with self.client.get(url, headers={"Range": "bytes=999999999999-"}) as response:
             self.assertEqual(response.status_code, 416)
             self.assertEqual(response.headers["Content-Range"], "bytes */" + str(len(expected)))
+
+    def test_photo_gallery(self):
+        photos = self.client.get("/api/library").get_json()["photos"]
+        self.assertEqual([p["title"] for p in photos], ["Amber Photo", "Blue Photo"])
+        photo = photos[0]
+        original = (self.root / "album" / "Amber Photo.png").read_bytes()
+        with self.client.get("/photo/" + photo["id"]) as response:
+            self.assertEqual(response.mimetype, "image/png")
+            self.assertEqual(response.data, original)
+        with self.client.get("/photo/" + photo["id"], headers={"Range": "bytes=0-15"}) as response:
+            self.assertEqual(response.status_code, 206)
+            self.assertEqual(response.data, original[:16])
+        with self.client.get("/photo/thumb/" + photo["id"]) as response:
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.mimetype, "image/jpeg")
+        self.assertEqual((self.root / "album" / "Amber Photo.png").read_bytes(), original)
+        self.assertEqual(self.client.get("/photo/../../ignored.txt").status_code, 404)
+        self.assertEqual(self.client.get("/photo/not-an-id").status_code, 404)
+        self.assertEqual(self.client.get("/photo/" + self.movies["MP4"]["id"]).status_code, 404)
 
     def test_restrict_paths_and_origins(self):
         self.assertEqual(self.client.get("/media/../../ignored.txt").status_code, 404)

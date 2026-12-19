@@ -27,6 +27,9 @@ from werkzeug.exceptions import HTTPException
 LOG = logging.getLogger("movie_server")
 APP_VERSION = "1.0.0"
 FORMATS = {".mp4": "video/mp4", ".mkv": "video/x-matroska", ".webm": "video/webm"}
+PHOTO_FORMATS = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+                 ".webp": "image/webp", ".gif": "image/gif", ".avif": "image/avif",
+                 ".bmp": "image/bmp"}
 TEXT_SUBTITLES = {"subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text"}
 CREATE_FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 HEX_KEY = re.compile(r"^[a-f0-9]{64}$")
@@ -69,6 +72,19 @@ class Movie:
                 "format": self.path.suffix[1:].upper(), "size": self.size}
 
 
+@dataclass(frozen=True)
+class Photo:
+    id: str
+    path: Path
+    size: int
+    mtime_ns: int
+    fingerprint: str
+
+    def public(self) -> dict:
+        return {"id": self.id, "title": self.path.stem,
+                "format": self.path.suffix[1:].upper(), "size": self.size}
+
+
 def find_ffmpeg() -> str | None:
     configured = os.environ.get("FFMPEG_BINARY")
     if configured:
@@ -91,11 +107,13 @@ class MovieService:
         self.cache = self.data / "cache"
         self.prepared = self.cache / "prepared"
         self.posters = self.cache / "posters"
+        self.photo_thumbnails = self.cache / "photo-thumbnails"
         self.subtitles = self.cache / "subtitles"
-        for folder in (self.prepared, self.posters, self.subtitles):
+        for folder in (self.prepared, self.posters, self.photo_thumbnails, self.subtitles):
             folder.mkdir(parents=True, exist_ok=True)
         self.scan_lock = threading.Lock()
         self.movies: dict[str, Movie] = {}
+        self.photos: dict[str, Photo] = {}
         self.scanned = 0.0
         self.probe_lock = threading.Lock()
         self.probes: dict[str, dict] = {}
@@ -112,7 +130,7 @@ class MovieService:
         with self.scan_lock:
             if not force and time.monotonic() - self.scanned < 2:
                 return self.movies
-            found = {}
+            found, photos = {}, {}
             stack = [self.root]
             while stack:
                 folder = stack.pop()
@@ -131,23 +149,30 @@ class MovieService:
                                 if entry.is_dir(follow_symlinks=False):
                                     stack.append(resolved)
                                     continue
-                                if p.suffix.lower() not in FORMATS:
+                                suffix = p.suffix.lower()
+                                if suffix not in FORMATS and suffix not in PHOTO_FORMATS:
                                     continue
                                 info = entry.stat(follow_symlinks=False)
                                 if not stat.S_ISREG(info.st_mode):
                                     continue
                                 relative = resolved.relative_to(self.root).as_posix()
                                 key = relative.casefold() if os.name == "nt" else relative
-                                movie_id = digest(key)[:24]
-                                title, year = display_title(p)
                                 fingerprint = digest(f"{key}\0{info.st_size}\0{info.st_mtime_ns}")
-                                found[movie_id] = Movie(movie_id, resolved, title, year,
-                                                        info.st_size, info.st_mtime_ns, fingerprint)
+                                if suffix in PHOTO_FORMATS:
+                                    photo_id = digest("photo\0" + key)[:24]
+                                    photos[photo_id] = Photo(photo_id, resolved, info.st_size,
+                                                             info.st_mtime_ns, fingerprint)
+                                else:
+                                    movie_id = digest(key)[:24]
+                                    title, year = display_title(p)
+                                    found[movie_id] = Movie(movie_id, resolved, title, year,
+                                                            info.st_size, info.st_mtime_ns, fingerprint)
                             except (OSError, ValueError):
                                 continue
                 except OSError:
                     LOG.warning("Could not scan a library directory")
             self.movies = found
+            self.photos = photos
             self.scanned = time.monotonic()
             return found
 
@@ -171,6 +196,66 @@ class MovieService:
         except (OSError, ValueError):
             abort(404)
         return movie
+
+    def get_photo(self, photo_id: str) -> Photo:
+        if not re.fullmatch(r"[a-f0-9]{24}", photo_id):
+            abort(404)
+        self.scan()
+        photo = self.photos.get(photo_id)
+        if not photo:
+            self.scan(force=True)
+            photo = self.photos.get(photo_id)
+        if not photo:
+            abort(404)
+        try:
+            path = photo.path.resolve(strict=True)
+            info = path.stat()
+            if (path != photo.path or not path.is_relative_to(self.root)
+                    or path.is_relative_to(self.data) or path.suffix.lower() not in PHOTO_FORMATS
+                    or not stat.S_ISREG(info.st_mode)):
+                abort(404)
+            if info.st_size != photo.size or info.st_mtime_ns != photo.mtime_ns:
+                self.scan(force=True)
+                photo = self.photos.get(photo_id)
+                if not photo:
+                    abort(404)
+        except (OSError, ValueError):
+            abort(404)
+        return photo
+
+    def photo_thumbnail(self, photo: Photo) -> Path | None:
+        if not self.ffmpeg:
+            return None
+        output = self.photo_thumbnails / (digest("photo-thumb-v1:" + photo.fingerprint) + ".jpg")
+        with self.poster_lock:
+            lock = self.poster_locks.setdefault("photo:" + photo.fingerprint, threading.Lock())
+        with lock:
+            if output.is_file() and not output.is_symlink():
+                return output
+            if not self.image_slots.acquire(timeout=2):
+                return None
+            temporary = None
+            try:
+                fd, temporary = tempfile.mkstemp(prefix="photo-", suffix=".jpg", dir=self.photo_thumbnails)
+                os.close(fd)
+                result = subprocess.run(
+                    [self.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                     "-protocol_whitelist", "file,pipe", "-i", str(photo.path),
+                     "-frames:v", "1", "-vf", "scale=480:480:force_original_aspect_ratio=decrease",
+                     "-threads", "1", "-q:v", "4", temporary],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20,
+                    creationflags=CREATE_FLAGS)
+                if result.returncode == 0 and Path(temporary).stat().st_size:
+                    os.replace(temporary, output)
+                    temporary = None
+                    return output
+            except (OSError, subprocess.TimeoutExpired):
+                LOG.debug("Photo thumbnail generation failed", exc_info=True)
+            finally:
+                self.image_slots.release()
+                if temporary:
+                    Path(temporary).unlink(missing_ok=True)
+        return None
 
     def probe(self, movie: Movie) -> dict:
         empty = {"duration": 0.0, "video": None, "audio": [], "subtitles": []}
@@ -489,7 +574,9 @@ def create_app(movie_root: Path | None = None, data_dir: Path | None = None,
     @app.get("/api/library")
     def library():
         movies = sorted(service.scan().values(), key=lambda m: m.title.casefold())
-        return jsonify(movies=[m.public() for m in movies], ffmpeg=bool(service.ffmpeg))
+        photos = sorted(service.photos.values(), key=lambda p: p.path.stem.casefold())
+        return jsonify(movies=[m.public() for m in movies], photos=[p.public() for p in photos],
+                       ffmpeg=bool(service.ffmpeg))
 
     @app.get("/api/movie/<movie_id>/info")
     def movie_info(movie_id):
@@ -502,6 +589,22 @@ def create_app(movie_root: Path | None = None, data_dir: Path | None = None,
     def media(movie_id):
         movie = service.get(movie_id)
         return ranged_file(movie.path, FORMATS[movie.path.suffix.lower()], movie.fingerprint)
+
+    @app.get("/photo/<photo_id>")
+    def photo_file(photo_id):
+        photo = service.get_photo(photo_id)
+        return ranged_file(photo.path, PHOTO_FORMATS[photo.path.suffix.lower()], photo.fingerprint)
+
+    @app.get("/photo/thumb/<photo_id>")
+    def photo_thumb(photo_id):
+        photo = service.get_photo(photo_id)
+        thumbnail = service.photo_thumbnail(photo)
+        if not thumbnail:
+            return ranged_file(photo.path, PHOTO_FORMATS[photo.path.suffix.lower()], photo.fingerprint)
+        response = send_file(thumbnail, mimetype="image/jpeg", conditional=True,
+                             etag=digest("photo-thumb-v1:" + photo.fingerprint), max_age=0)
+        response.headers["Cache-Control"] = "private, no-cache"
+        return response
 
     @app.post("/api/movie/<movie_id>/prepare")
     def prepare(movie_id):
@@ -760,6 +863,17 @@ dialog{width:min(410px,calc(100% - 32px));border:1px solid var(--line);border-ra
 dialog::backdrop{background:#080810a6;backdrop-filter:blur(4px)}
 dialog h2{font-size:22px;letter-spacing:-.04em}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:12;background:#252632;border:1px solid var(--line);padding:10px 16px;border-radius:11px;font-size:14px;box-shadow:0 6px 24px #0006;max-width:90%;text-align:center}
+.library-modes{display:flex;gap:5px;width:max-content;padding:4px;border:1px solid var(--line);border-radius:13px;background:var(--surface);margin-bottom:22px}
+.library-mode{border:0;background:none;color:var(--muted);border-radius:9px;padding:9px 17px;font-size:14px;font-weight:650}
+.library-mode[aria-pressed=true]{background:var(--raised);color:var(--text);box-shadow:inset 0 0 0 1px #4a4265}
+.photo-viewer{width:min(1100px,calc(100vw - 24px));max-width:none;max-height:calc(100dvh - 24px);padding:16px}
+.photo-viewer .panel-head{gap:12px}
+.photo-viewer h2{font-size:18px;overflow-wrap:anywhere}
+.photo-stage{height:min(70vh,740px);display:grid;place-items:center;background:#090a10;border-radius:12px;overflow:hidden;touch-action:pan-y;-webkit-tap-highlight-color:transparent}
+.photo-stage img{width:100%;height:100%;object-fit:contain;min-height:0;grid-area:1/1}
+.photo-stage p{grid-area:1/1;color:var(--muted)}
+.photo-nav{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px}
+.photo-nav button:disabled{cursor:default}
 @media(max-width:720px){.topbar{height:62px}.brand{font-size:20px}.brand-mark{width:34px;height:34px}.local-badge{font-size:0;gap:0}.intro{align-items:stretch;flex-direction:column;gap:16px}.search{width:100%}.wrap{padding-top:26px}.feature{min-height:240px}.feature:after{background:linear-gradient(90deg,#101116e8,#10111666 75%,#10111633)}.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.card-title{font-size:14px}.section-head{margin-top:25px}.volume{width:60px}.control{width:37px;height:37px}.player{border-radius:12px}.player-tools{padding:8px 10px 10px}.time-label{font-size:11px}.player-actions{gap:3px}}
 @media(max-width:390px){.volume{display:none}.grid{grid-template-columns:1fr}.feature-content{padding:18px}.player-actions .control{width:32px}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation-duration:.01ms!important;transition-duration:.01ms!important}}
@@ -777,8 +891,12 @@ dialog h2{font-size:22px;letter-spacing:-.04em}
   </div>
 </header>
 <main class="wrap" id="library-view">
+  <nav class="library-modes" aria-label="Library type">
+    <button class="library-mode" id="movies-tab" aria-pressed="true">Movies</button>
+    <button class="library-mode" id="photos-tab" aria-pressed="false">Photos</button>
+  </nav>
   <div class="intro">
-    <div><div class="eyebrow">Your collection</div><h1>Movie library</h1><p>Browse movies stored on this computer.</p></div>
+    <div><div class="eyebrow">Your collection</div><h1 id="library-title">Movie library</h1><p id="library-description">Browse movies stored on this computer.</p></div>
     <label class="search"><span id="search-icon"></span><input id="search" type="search" placeholder="Search movies" aria-label="Search movies" autocomplete="off"></label>
   </div>
   <section class="feature" id="feature" hidden>
@@ -828,6 +946,21 @@ dialog h2{font-size:22px;letter-spacing:-.04em}
   </div>
   <p class="watch-info">Tap once for controls. Double-tap the left or right side to skip. Use the settings button to change the skip duration.</p>
 </main>
+<dialog class="photo-viewer" id="photo-viewer" aria-labelledby="photo-title">
+  <div class="panel-head">
+    <h2 id="photo-title"></h2>
+    <button class="icon-btn" id="close-photo" aria-label="Close photo"></button>
+  </div>
+  <div class="photo-stage" id="photo-stage">
+    <img id="photo-image" alt="" draggable="false">
+    <p id="photo-error" hidden>Unable to display this photo.</p>
+  </div>
+  <div class="photo-nav">
+    <button class="subtle" id="previous-photo">Previous</button>
+    <span class="count" id="photo-position" aria-live="polite"></span>
+    <button class="subtle" id="next-photo">Next</button>
+  </div>
+</dialog>
 <dialog id="preferences">
   <div class="panel-head"><h2>Playback preferences</h2><button class="icon-btn" id="close-preferences" aria-label="Close preferences"></button></div>
   <label class="setting">Skip duration <select id="pref-skip"></select></label>
@@ -852,7 +985,8 @@ const icons = {
   close:'<path d="m6 6 12 12M18 6 6 18"/>',
   left:'<path d="m12 6-6 6 6 6m6-12-6 6 6 6"/>',
   right:'<path d="m6 6 6 6-6 6m6-12 6 6-6 6"/>',
-  film:'<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 4v16m10-16v16M3 9h4m-4 6h4m10-6h4m-4 6h4"/>'
+  film:'<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 4v16m10-16v16M3 9h4m-4 6h4m10-6h4m-4 6h4"/>',
+  photo:'<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m4 17 5-5 3 3 4-5 5 7"/>'
 };
 function icon(name){return '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">'+icons[name]+'</svg>'}
 function setIcon(id,name){$(id).innerHTML=icon(name)}
@@ -861,7 +995,8 @@ if ($('back')) $('back').append(document.createTextNode('Library'));
 setIcon('play','play');setIcon('big-play','play');setIcon('mute','volume');
 setIcon('settings','settings');setIcon('fullscreen','full');setIcon('close-settings','close');setIcon('close-preferences','close');
 const video=$('video'), player=$('player');
-let movies=[], ffmpeg=false, active=null, info=null, token=0, pendingSeek=0, hideTimer, tapTimer, lastTap=0, lastSide='', toastTimer, lastSave=0, dragging=false, usingPrepared=false;
+let movies=[], photos=[], libraryMode='movies', visiblePhotos=[], viewerPhotos=[], photoIndex=0;
+let ffmpeg=false, active=null, info=null, token=0, pendingSeek=0, hideTimer, tapTimer, lastTap=0, lastSide='', toastTimer, lastSave=0, dragging=false, usingPrepared=false;
 const defaults={skip:10,speed:1,volume:1};
 function readStore(key,fallback){try{const v=localStorage.getItem(key);return v===null?fallback:JSON.parse(v)}catch{return fallback}}
 function writeStore(key,value){try{localStorage.setItem(key,JSON.stringify(value))}catch{}}
@@ -901,8 +1036,76 @@ function metaParts(m){return [m.year,m.format,sizeText(m.size)].filter(Boolean)}
 function fillMeta(el,parts){el.replaceChildren();for(const part of parts){const s=document.createElement('span');s.textContent=part;el.append(s)}}
 function posterImage(img,id){img.hidden=false;img.src='/poster/'+id+'?v=2';img.onerror=()=>{img.hidden=true}}
 function open(id){if(location.hash==='#watch/'+id)route();else location.hash='watch/'+id}
+function setLibraryMode(mode){
+  if(libraryMode===mode)return;
+  libraryMode=mode;$('search').value='';
+  const isPhoto=mode==='photos';
+  $('movies-tab').setAttribute('aria-pressed',String(!isPhoto));
+  $('photos-tab').setAttribute('aria-pressed',String(isPhoto));
+  $('library-title').textContent=isPhoto?'Photo gallery':'Movie library';
+  $('library-description').textContent=isPhoto?'Browse photos stored on this computer.':'Browse movies stored on this computer.';
+  $('search').placeholder=isPhoto?'Search photos':'Search movies';
+  $('search').setAttribute('aria-label',isPhoto?'Search photos':'Search movies');
+  renderLibrary();
+}
+$('movies-tab').onclick=()=>setLibraryMode('movies');
+$('photos-tab').onclick=()=>setLibraryMode('photos');
+function renderPhotos(q){
+  visiblePhotos=photos.filter(p=>(p.title+' '+p.format).toLowerCase().includes(q));
+  $('feature').hidden=true;
+  $('section-title').textContent=q?'Search results':'All photos';
+  $('count').textContent=visiblePhotos.length+' '+(visiblePhotos.length===1?'photo':'photos');
+  $('grid').replaceChildren();
+  for(const p of visiblePhotos){
+    const card=document.createElement('button');card.className='movie-card photo-card';
+    card.setAttribute('aria-label','Open photo '+p.title);card.onclick=()=>openPhoto(p.id);
+    const thumb=document.createElement('div');thumb.className='thumb';
+    const placeholder=document.createElement('div');placeholder.className='card-placeholder';placeholder.innerHTML=icon('photo');thumb.append(placeholder);
+    const img=document.createElement('img');img.alt='';img.loading='lazy';img.src='/photo/thumb/'+p.id;img.onerror=()=>{img.hidden=true};thumb.append(img);
+    const title=document.createElement('div');title.className='card-title';title.textContent=p.title;
+    const sub=document.createElement('div');sub.className='card-meta';sub.textContent=p.format+' · '+sizeText(p.size);
+    card.append(thumb,title,sub);$('grid').append(card);
+  }
+  $('library-empty').hidden=visiblePhotos.length>0;
+  if(!visiblePhotos.length){
+    $('library-empty').replaceChildren();const h=document.createElement('h2');h.textContent=q?'No matching photos':'No photos found';
+    const p=document.createElement('p');p.textContent=q?'Try another search.':'Add JPG, PNG, WebP, GIF, AVIF or BMP files to the library folder.';
+    $('library-empty').append(h,p);
+  }
+}
+function openPhoto(id){
+  viewerPhotos=visiblePhotos.slice();photoIndex=viewerPhotos.findIndex(p=>p.id===id);
+  if(photoIndex<0)return;
+  showPhoto();$('photo-viewer').showModal();
+}
+function showPhoto(){
+  const p=viewerPhotos[photoIndex];if(!p)return;
+  $('photo-title').textContent=p.title;$('photo-image').alt=p.title;
+  $('photo-image').hidden=false;$('photo-error').hidden=true;$('photo-image').src='/photo/'+p.id;
+  $('photo-position').textContent=(photoIndex+1)+' / '+viewerPhotos.length;
+  $('previous-photo').disabled=photoIndex===0;$('next-photo').disabled=photoIndex===viewerPhotos.length-1;
+}
+function stepPhoto(delta){
+  const next=photoIndex+delta;if(next<0||next>=viewerPhotos.length)return;
+  photoIndex=next;showPhoto();
+}
+$('photo-image').onerror=()=>{if($('photo-viewer').open){$('photo-image').hidden=true;$('photo-error').hidden=false}};
+$('previous-photo').onclick=()=>stepPhoto(-1);
+$('next-photo').onclick=()=>stepPhoto(1);
+$('close-photo').onclick=()=>$('photo-viewer').close();
+$('photo-viewer').addEventListener('close',()=>{$('photo-image').removeAttribute('src');viewerPhotos=[]});
+$('photo-viewer').addEventListener('keydown',e=>{
+  if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();stepPhoto(e.key==='ArrowLeft'?-1:1)}
+});
+let photoTouch=null;
+$('photo-stage').addEventListener('touchstart',e=>{photoTouch=e.touches.length===1?e.touches[0].clientX:null},{passive:true});
+$('photo-stage').addEventListener('touchend',e=>{
+  if(photoTouch!==null){const dx=e.changedTouches[0].clientX-photoTouch;if(Math.abs(dx)>45)stepPhoto(dx<0?1:-1)}
+  photoTouch=null;
+},{passive:true});
 function renderLibrary(){
   const q=$('search').value.trim().toLowerCase();
+  if(libraryMode==='photos'){renderPhotos(q);return}
   const filtered=movies.filter(m=>(m.title+' '+m.year+' '+m.format).toLowerCase().includes(q));
   $('feature').hidden=!!q||!movies.length;
   if(!q&&movies.length){
@@ -930,7 +1133,7 @@ function renderLibrary(){
   if(!filtered.length){$('library-empty').replaceChildren();const h=document.createElement('h2');h.textContent=q?'No matching movies':'No movies found';const p=document.createElement('p');p.textContent=q?'Try another search.':'Add MP4, MKV, or WebM files to the movie folder. The library refreshes automatically.';$('library-empty').append(h,p)}
 }
 async function loadLibrary(){
-  try{const data=await api('/api/library');movies=data.movies;ffmpeg=data.ffmpeg;renderLibrary();$('connection').lastElementChild.textContent='Local server';$('connection').querySelector('.live-dot').style.background=''}
+  try{const data=await api('/api/library');movies=data.movies;photos=data.photos||[];ffmpeg=data.ffmpeg;if(!$('photo-viewer').open)renderLibrary();$('connection').lastElementChild.textContent='Local server';$('connection').querySelector('.live-dot').style.background=''}
   catch{ $('library-empty').hidden=false;$('library-empty').textContent='Could not connect to the server. Retrying shortly.';$('connection').lastElementChild.textContent='Disconnected';$('connection').querySelector('.live-dot').style.background='#f17878'}
 }
 $('search').addEventListener('input',renderLibrary);

@@ -16,6 +16,8 @@ An offline-first movie streaming server with a premium dark interface, touch con
 
 - A dark, responsive library with search and automatically generated thumbnails
 - MP4, MKV and WebM discovery, including subfolders
+- A searchable photo gallery with thumbnails, full-size viewing, and swipe navigation
+- JPG, PNG, WebP, GIF, AVIF and BMP photo discovery
 - Smooth seeking through HTTP Range requests
 - Single-tap controls and animated double-tap skipping
 - Adjustable 5, 10, 15 and 30 second skips, playback speed and volume
@@ -32,7 +34,7 @@ No accounts, external APIs or CDN assets are needed to play movies. Original fil
 
 1. Install Python 3.13 and Git if needed.
 2. Clone this repository and open its folder.
-3. Put your movies in the project folder or a subfolder.
+3. Put your movies and photos in the project folder or a subfolder.
 4. Double-click **start_server.bat**.
 5. Open [http://127.0.0.1:6789](http://127.0.0.1:6789) on the computer. On your tablet or phone, open the computer's Wi-Fi address on port 6789.
 
@@ -48,7 +50,7 @@ python3.13 -m venv .streamer/venv
 
 ## Use an existing movie folder
 
-Set the movie directory before starting. The folder must already exist.
+Set the library directory before starting. The folder must already exist. Both movies and photos are scanned.
 
 ~~~powershell
 $env:MOVIE_ROOT = 'D:\Movies'
@@ -69,9 +71,13 @@ MP4 and WebM play directly when the browser supports their codecs. MKV playback 
 
 Stop the server with **Ctrl+C** or, on Windows, **stop_server.bat**.
 
+## Photos
+
+Select **Photos** in the library to browse your gallery. Open a photo for a full-size view, then use **Previous**, **Next**, the arrow keys, or a horizontal swipe. Search filters the current library.
+
 ## Network safety
 
-The default listener is 0.0.0.0:6789. Anyone who can reach it can browse and play your library. It uses HTTP without authentication. Use a trusted private network and do not forward the port to the internet. If a device cannot connect, check the computer's firewall and Wi-Fi client isolation settings.
+The default listener is 0.0.0.0:6789. Anyone who can reach it can browse your movies and photos. It uses HTTP without authentication. Use a trusted private network and do not forward the port to the internet. If a device cannot connect, check the computer's firewall and Wi-Fi client isolation settings.
 
 ## Development
 
@@ -87,7 +93,7 @@ The optional browser test requires Node.js 22 or newer and Chrome. Set CHROME_PA
 python tests/ui_fixture.py
 ~~~
 
-Tests create synthetic videos in temporary directories. Movie files, caches and virtual environments are excluded from Git.
+Tests create synthetic videos and photos in temporary directories. Media files, caches and virtual environments are excluded from Git.
 
 ## Release
 
