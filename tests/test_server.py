@@ -1,4 +1,5 @@
 import hashlib
+import io
 import os
 import sys
 import tempfile
@@ -9,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from server import create_app, find_ffmpeg  # noqa: E402
-from fixtures import make_movies, make_photos  # noqa: E402
+from fixtures import make_extended_photos, make_movies, make_photos  # noqa: E402
 
 
 class ServerTests(unittest.TestCase):
@@ -87,6 +88,50 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.client.get("/photo/../../ignored.txt").status_code, 404)
         self.assertEqual(self.client.get("/photo/not-an-id").status_code, 404)
         self.assertEqual(self.client.get("/photo/" + self.movies["MP4"]["id"]).status_code, 404)
+
+    def test_extended_photo_formats(self):
+        with tempfile.TemporaryDirectory(dir=self.base) as folder:
+            root = Path(folder) / "photos"
+            expected = make_extended_photos(root)
+            (root / "broken.heic").write_bytes(b"not an image")
+            originals = {name: (root / name).read_bytes() for name in expected}
+            app = create_app(root, Path(folder) / "cache", "")
+            try:
+                client = app.test_client()
+                photos = client.get("/api/library").get_json()["photos"]
+                self.assertEqual(len(photos), len(expected) + 1)
+                for photo in photos:
+                    name = next((n for n in expected if Path(n).stem == photo["title"]), None)
+                    if name is None:
+                        self.assertEqual(client.get("/photo/" + photo["id"]).status_code, 422)
+                        continue
+                    with self.subTest(name=name):
+                        for prefix in ("/photo/", "/photo/thumb/"):
+                            with client.get(prefix + photo["id"]) as response:
+                                self.assertEqual(response.status_code, 200)
+                                self.assertEqual(response.mimetype, "image/jpeg")
+                                self.assertTrue(response.data.startswith(b"\xff\xd8"))
+                        self.assertEqual((root / name).read_bytes(), originals[name])
+            finally:
+                app.extensions["movie_service"].close()
+
+    def test_photo_preview_preserves_transparency(self):
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory(dir=self.base) as folder:
+            root = Path(folder) / "photos"
+            root.mkdir()
+            Image.new("RGBA", (60, 40), (20, 80, 160, 70)).save(root / "alpha.tiff")
+            app = create_app(root, Path(folder) / "cache", "")
+            try:
+                client = app.test_client()
+                photo = client.get("/api/library").get_json()["photos"][0]
+                with client.get("/photo/" + photo["id"]) as response:
+                    self.assertEqual(response.mimetype, "image/png")
+                    with Image.open(io.BytesIO(response.data)) as image:
+                        self.assertEqual(image.getpixel((0, 0))[3], 70)
+            finally:
+                app.extensions["movie_service"].close()
 
     def test_restrict_paths_and_origins(self):
         self.assertEqual(self.client.get("/media/../../ignored.txt").status_code, 404)

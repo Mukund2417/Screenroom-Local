@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import logging
 import math
 import os
@@ -14,6 +15,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import warnings
 import json
 import urllib.error
 import urllib.request
@@ -21,6 +23,9 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
+import pillow_heif
+import pillow_jxl  # Registers JPEG XL with Pillow.
+from PIL import Image, ImageOps
 from flask import Flask, Response, abort, jsonify, request, send_file
 from werkzeug.exceptions import HTTPException
 
@@ -28,8 +33,25 @@ LOG = logging.getLogger("movie_server")
 APP_VERSION = "1.0.0"
 FORMATS = {".mp4": "video/mp4", ".mkv": "video/x-matroska", ".webm": "video/webm"}
 PHOTO_FORMATS = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+                 ".jpe": "image/jpeg", ".jfif": "image/jpeg", ".apng": "image/png",
                  ".webp": "image/webp", ".gif": "image/gif", ".avif": "image/avif",
                  ".bmp": "image/bmp"}
+RAW_EXTENSIONS = {".3fr", ".arw", ".bay", ".cap", ".cr2", ".cr3", ".crw", ".dcr", ".dng",
+                  ".erf", ".fff", ".iiq", ".k25", ".kc2", ".kdc", ".mdc", ".mef", ".mos",
+                  ".mrw", ".nef", ".nrw", ".orf", ".pef", ".raf", ".raw", ".rw2", ".rwl",
+                  ".sr2", ".srf", ".srw", ".x3f"}
+CONVERTED_PHOTO_EXTENSIONS = RAW_EXTENSIONS | {
+    ".heic", ".heif", ".hif", ".jxl", ".tif", ".tiff", ".jp2", ".j2k", ".jpf", ".jpx",
+    ".tga", ".icb", ".vda", ".vst", ".pcx", ".pbm", ".pgm", ".ppm", ".pnm", ".ico", ".cur", ".icns",
+    ".qoi", ".psd", ".dds", ".sgi", ".rgb", ".rgba", ".bw", ".xbm", ".xpm", ".fits", ".mpo",
+}
+PHOTO_EXTENSIONS = set(PHOTO_FORMATS) | CONVERTED_PHOTO_EXTENSIONS
+SAFE_IMAGE_FORMATS = ("JPEG", "PNG", "WEBP", "GIF", "AVIF", "BMP", "DIB", "HEIF", "JXL",
+                      "TIFF", "JPEG2000", "TGA", "PCX", "PPM", "ICO", "CUR", "ICNS",
+                      "QOI", "PSD", "DDS", "SGI", "XBM", "XPM", "FITS", "MPO")
+MAX_PHOTO_PIXELS = 150_000_000
+pillow_heif.register_heif_opener()
+Image.init()
 TEXT_SUBTITLES = {"subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text"}
 CREATE_FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 HEX_KEY = re.compile(r"^[a-f0-9]{64}$")
@@ -108,8 +130,9 @@ class MovieService:
         self.prepared = self.cache / "prepared"
         self.posters = self.cache / "posters"
         self.photo_thumbnails = self.cache / "photo-thumbnails"
+        self.photo_previews = self.cache / "photo-previews"
         self.subtitles = self.cache / "subtitles"
-        for folder in (self.prepared, self.posters, self.photo_thumbnails, self.subtitles):
+        for folder in (self.prepared, self.posters, self.photo_thumbnails, self.photo_previews, self.subtitles):
             folder.mkdir(parents=True, exist_ok=True)
         self.scan_lock = threading.Lock()
         self.movies: dict[str, Movie] = {}
@@ -125,6 +148,7 @@ class MovieService:
         self.image_slots = threading.BoundedSemaphore(2)
         self.poster_lock = threading.Lock()
         self.poster_locks: dict[str, threading.Lock] = {}
+        self.photo_slots = threading.BoundedSemaphore(1)
 
     def scan(self, force: bool = False) -> dict[str, Movie]:
         with self.scan_lock:
@@ -150,7 +174,7 @@ class MovieService:
                                     stack.append(resolved)
                                     continue
                                 suffix = p.suffix.lower()
-                                if suffix not in FORMATS and suffix not in PHOTO_FORMATS:
+                                if suffix not in FORMATS and suffix not in PHOTO_EXTENSIONS:
                                     continue
                                 info = entry.stat(follow_symlinks=False)
                                 if not stat.S_ISREG(info.st_mode):
@@ -158,7 +182,7 @@ class MovieService:
                                 relative = resolved.relative_to(self.root).as_posix()
                                 key = relative.casefold() if os.name == "nt" else relative
                                 fingerprint = digest(f"{key}\0{info.st_size}\0{info.st_mtime_ns}")
-                                if suffix in PHOTO_FORMATS:
+                                if suffix in PHOTO_EXTENSIONS:
                                     photo_id = digest("photo\0" + key)[:24]
                                     photos[photo_id] = Photo(photo_id, resolved, info.st_size,
                                                              info.st_mtime_ns, fingerprint)
@@ -211,7 +235,7 @@ class MovieService:
             path = photo.path.resolve(strict=True)
             info = path.stat()
             if (path != photo.path or not path.is_relative_to(self.root)
-                    or path.is_relative_to(self.data) or path.suffix.lower() not in PHOTO_FORMATS
+                    or path.is_relative_to(self.data) or path.suffix.lower() not in PHOTO_EXTENSIONS
                     or not stat.S_ISREG(info.st_mode)):
                 abort(404)
             if info.st_size != photo.size or info.st_mtime_ns != photo.mtime_ns:
@@ -223,39 +247,106 @@ class MovieService:
             abort(404)
         return photo
 
-    def photo_thumbnail(self, photo: Photo) -> Path | None:
-        if not self.ffmpeg:
-            return None
-        output = self.photo_thumbnails / (digest("photo-thumb-v1:" + photo.fingerprint) + ".jpg")
-        with self.poster_lock:
-            lock = self.poster_locks.setdefault("photo:" + photo.fingerprint, threading.Lock())
-        with lock:
-            if output.is_file() and not output.is_symlink():
-                return output
-            if not self.image_slots.acquire(timeout=2):
-                return None
-            temporary = None
+    def open_photo(self, photo: Photo, thumbnail: bool) -> Image.Image:
+        """Decode a raster image without invoking external programs or reading network resources."""
+        limit = 480 if thumbnail else 5120
+        suffix = photo.path.suffix.lower()
+        if suffix in RAW_EXTENSIONS:
+            import rawpy
             try:
-                fd, temporary = tempfile.mkstemp(prefix="photo-", suffix=".jpg", dir=self.photo_thumbnails)
-                os.close(fd)
-                result = subprocess.run(
-                    [self.ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-                     "-protocol_whitelist", "file,pipe", "-i", str(photo.path),
-                     "-frames:v", "1", "-vf", "scale=480:480:force_original_aspect_ratio=decrease",
-                     "-threads", "1", "-q:v", "4", temporary],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20,
-                    creationflags=CREATE_FLAGS)
-                if result.returncode == 0 and Path(temporary).stat().st_size:
-                    os.replace(temporary, output)
-                    temporary = None
+                with rawpy.imread(str(photo.path)) as raw:
+                    pixels = raw.sizes.width * raw.sizes.height
+                    if pixels > MAX_PHOTO_PIXELS:
+                        raise ValueError("Camera image exceeds the pixel limit")
+                    image = None
+                    if thumbnail:
+                        try:
+                            thumb = raw.extract_thumb()
+                            if thumb.format == rawpy.ThumbFormat.JPEG:
+                                with Image.open(io.BytesIO(thumb.data), formats=("JPEG",)) as source:
+                                    orientation = source.getexif().get(274)
+                                    image = ImageOps.exif_transpose(source)
+                            else:
+                                orientation = None
+                                image = Image.fromarray(thumb.data)
+                            if not orientation:
+                                flip = {3: Image.Transpose.ROTATE_180, 5: Image.Transpose.ROTATE_90,
+                                        6: Image.Transpose.ROTATE_270}.get(raw.sizes.flip)
+                                if flip is not None:
+                                    image = image.transpose(flip)
+                        except (rawpy.LibRawError, OSError, ValueError):
+                            image = None
+                    if image is None:
+                        array = raw.postprocess(half_size=thumbnail or pixels > 40_000_000,
+                                                use_camera_wb=True, output_bps=8)
+                        image = Image.fromarray(array)
+            except rawpy.LibRawError as error:
+                raise ValueError("This camera RAW file is not supported by LibRaw") from error
+        else:
+            formats = tuple(f for f in SAFE_IMAGE_FORMATS if f in Image.OPEN) + ("HEIF",)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+                with Image.open(photo.path, formats=formats) as source:
+                    if source.width * source.height > MAX_PHOTO_PIXELS:
+                        raise ValueError("Image exceeds the pixel limit")
+                    source.thumbnail((limit, limit), Image.Resampling.LANCZOS, reducing_gap=3.0)
+                    image = ImageOps.exif_transpose(source)
+        if image.width * image.height > MAX_PHOTO_PIXELS:
+            raise ValueError("Image exceeds the pixel limit")
+        image.thumbnail((limit, limit), Image.Resampling.LANCZOS, reducing_gap=3.0)
+        if image.mode.startswith("I;16") or image.mode in ("I", "F"):
+            integer = image.convert("I")
+            low, high = integer.getextrema()
+            if high > 255 and high > low:
+                integer = integer.point(lambda value: (value - low) * (255.0 / (high - low)))
+            image = integer.convert("L")
+        return image
+
+    def render_photo(self, photo: Photo, thumbnail: bool = False) -> Path | None:
+        folder = self.photo_thumbnails if thumbnail else self.photo_previews
+        key = digest(f"photo-render-v2:{photo.fingerprint}:{thumbnail}")
+        with self.poster_lock:
+            lock = self.poster_locks.setdefault("photo-render:" + key, threading.Lock())
+        with lock:
+            for extension in ((".jpg",) if thumbnail else (".jpg", ".png")):
+                output = folder / (key + extension)
+                if output.is_file() and not output.is_symlink():
                     return output
-            except (OSError, subprocess.TimeoutExpired):
-                LOG.debug("Photo thumbnail generation failed", exc_info=True)
+            if not self.photo_slots.acquire(timeout=60):
+                abort(503)
+            temporary = None
+            image = None
+            try:
+                image = self.open_photo(photo, thumbnail)
+                alpha = "A" in image.getbands() or "transparency" in image.info
+                extension = ".png" if alpha and not thumbnail else ".jpg"
+                output = folder / (key + extension)
+                if alpha:
+                    rgba = image.convert("RGBA")
+                    if thumbnail:
+                        background = Image.new("RGBA", rgba.size, (20, 21, 30, 255))
+                        image = Image.alpha_composite(background, rgba).convert("RGB")
+                    else:
+                        image = rgba
+                else:
+                    image = image.convert("RGB")
+                fd, temporary = tempfile.mkstemp(prefix="photo-", suffix=extension, dir=folder)
+                os.close(fd)
+                if extension == ".png":
+                    image.save(temporary, format="PNG", optimize=False)
+                else:
+                    image.save(temporary, format="JPEG", quality=88 if thumbnail else 95,
+                               optimize=True)
+                os.replace(temporary, output)
+                temporary = None
+                return output
+            except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+                LOG.debug("Could not render photo", exc_info=True)
+                return None
             finally:
-                self.image_slots.release()
+                self.photo_slots.release()
                 if temporary:
                     Path(temporary).unlink(missing_ok=True)
-        return None
 
     def probe(self, movie: Movie) -> dict:
         empty = {"duration": 0.0, "video": None, "audio": [], "subtitles": []}
@@ -593,16 +684,26 @@ def create_app(movie_root: Path | None = None, data_dir: Path | None = None,
     @app.get("/photo/<photo_id>")
     def photo_file(photo_id):
         photo = service.get_photo(photo_id)
-        return ranged_file(photo.path, PHOTO_FORMATS[photo.path.suffix.lower()], photo.fingerprint)
+        mimetype = PHOTO_FORMATS.get(photo.path.suffix.lower())
+        if mimetype:
+            return ranged_file(photo.path, mimetype, photo.fingerprint)
+        preview = service.render_photo(photo)
+        if not preview:
+            abort(422)
+        return ranged_file(preview, "image/png" if preview.suffix == ".png" else "image/jpeg",
+                           digest("photo-preview-v2:" + photo.fingerprint))
 
     @app.get("/photo/thumb/<photo_id>")
     def photo_thumb(photo_id):
         photo = service.get_photo(photo_id)
-        thumbnail = service.photo_thumbnail(photo)
+        thumbnail = service.render_photo(photo, thumbnail=True)
         if not thumbnail:
-            return ranged_file(photo.path, PHOTO_FORMATS[photo.path.suffix.lower()], photo.fingerprint)
+            mimetype = PHOTO_FORMATS.get(photo.path.suffix.lower())
+            if mimetype:
+                return ranged_file(photo.path, mimetype, photo.fingerprint)
+            abort(422)
         response = send_file(thumbnail, mimetype="image/jpeg", conditional=True,
-                             etag=digest("photo-thumb-v1:" + photo.fingerprint), max_age=0)
+                             etag=digest("photo-thumb-v2:" + photo.fingerprint), max_age=0)
         response.headers["Cache-Control"] = "private, no-cache"
         return response
 
@@ -953,7 +1054,7 @@ dialog h2{font-size:22px;letter-spacing:-.04em}
   </div>
   <div class="photo-stage" id="photo-stage">
     <img id="photo-image" alt="" draggable="false">
-    <p id="photo-error" hidden>Unable to display this photo.</p>
+    <p id="photo-error" hidden>Unable to decode this photo. Its format or camera model may be unsupported.</p>
   </div>
   <div class="photo-nav">
     <button class="subtle" id="previous-photo">Previous</button>
@@ -1069,7 +1170,7 @@ function renderPhotos(q){
   $('library-empty').hidden=visiblePhotos.length>0;
   if(!visiblePhotos.length){
     $('library-empty').replaceChildren();const h=document.createElement('h2');h.textContent=q?'No matching photos':'No photos found';
-    const p=document.createElement('p');p.textContent=q?'Try another search.':'Add JPG, PNG, WebP, GIF, AVIF or BMP files to the library folder.';
+    const p=document.createElement('p');p.textContent=q?'Try another search.':'Add photos such as JPG, HEIC, TIFF, JPEG XL or camera RAW to the library folder.';
     $('library-empty').append(h,p);
   }
 }

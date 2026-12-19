@@ -41,3 +41,33 @@ def make_photos(root: Path) -> None:
         png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
                + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
         (album / (name + ".png")).write_bytes(png)
+
+
+def make_extended_photos(root: Path) -> set[str]:
+    """Create small images in formats that require server-side previews."""
+    from PIL import Image, TiffImagePlugin
+    import pillow_heif
+    import pillow_jxl
+
+    pillow_heif.register_heif_opener()
+    root.mkdir(parents=True, exist_ok=True)
+    image = Image.new("RGB", (96, 64), (70, 130, 200))
+    formats = {"phone.heic": "HEIF", "modern.jxl": "JXL", "scan.tiff": "TIFF",
+               "paint.tga": "TGA", "portable.ppm": "PPM", "small.qoi": "QOI",
+               "wavelet.jp2": "JPEG2000"}
+    for filename, format_name in formats.items():
+        image.save(root / filename, format=format_name)
+
+    # An uncompressed Bayer DNG with the tags needed by LibRaw.
+    tags = TiffImagePlugin.ImageFileDirectory_v2()
+    tags[271], tags[272] = "Test", "Test Camera"
+    tags[50706], tags[50707], tags[50708] = bytes([1, 4, 0, 0]), bytes([1, 1, 0, 0]), "Test Camera"
+    tags[33421], tags[33422] = (2, 2), bytes([0, 1, 1, 2])
+    tags[50714], tags[50717] = (0,), (4095,)
+    tags[50721] = tuple(TiffImagePlugin.IFDRational(x, 1000)
+                        for x in (700, -150, -100, -200, 1100, 100, 0, 150, 600))
+    tags[50728] = tuple(TiffImagePlugin.IFDRational(x, 1000) for x in (500, 1000, 700))
+    tags[262] = 32803
+    Image.new("I;16", (128, 96), 1200).save(root / "camera.dng", format="TIFF",
+                                             tiffinfo=tags, compression="raw")
+    return set(formats) | {"camera.dng"}

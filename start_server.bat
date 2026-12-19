@@ -7,7 +7,7 @@ if not exist "%VENV%\Scripts\python.exe" (
   py -3.13 -m venv "%VENV%"
   if errorlevel 1 goto :failed
 )
-"%VENV%\Scripts\python.exe" -c "import flask, waitress, imageio_ffmpeg" >nul 2>&1
+"%VENV%\Scripts\python.exe" -c "import flask, waitress, imageio_ffmpeg, PIL, pillow_heif, pillow_jxl, rawpy" >nul 2>&1
 if errorlevel 1 (
   echo Installing server dependencies...
   "%VENV%\Scripts\python.exe" -m pip install -r "%~dp0requirements.txt"

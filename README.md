@@ -17,7 +17,7 @@ An offline-first movie streaming server with a premium dark interface, touch con
 - A dark, responsive library with search and automatically generated thumbnails
 - MP4, MKV and WebM discovery, including subfolders
 - A searchable photo gallery with thumbnails, full-size viewing, and swipe navigation
-- JPG, PNG, WebP, GIF, AVIF and BMP photo discovery
+- Broad photo support, including HEIC/HEIF, JPEG XL, TIFF and camera RAW
 - Smooth seeking through HTTP Range requests
 - Single-tap controls and animated double-tap skipping
 - Adjustable 5, 10, 15 and 30 second skips, playback speed and volume
@@ -74,6 +74,10 @@ Stop the server with **Ctrl+C** or, on Windows, **stop_server.bat**.
 ## Photos
 
 Select **Photos** in the library to browse your gallery. Open a photo for a full-size view, then use **Previous**, **Next**, the arrow keys, or a horizontal swipe. Search filters the current library.
+
+The gallery opens JPEG, PNG/APNG, WebP, GIF, AVIF and BMP directly. It creates local browser previews for HEIC/HEIF, JPEG XL, TIFF, JPEG 2000, PSD, TGA, PCX, PNM, ICO, QOI, DDS and several other raster formats. Camera RAW files such as DNG, CR2, CR3, NEF, ARW, RAF, ORF, RW2 and SRW are decoded when supported by LibRaw. Support varies by camera and file variant.
+
+Converted previews use the first image or page and are limited to 5120 pixels per side. Original files remain unchanged. RAW files above 40 megapixels may use half-resolution decoding. Images above 150 megapixels are rejected for conversion.
 
 ## Network safety
 
